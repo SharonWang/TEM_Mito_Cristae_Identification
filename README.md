@@ -4,7 +4,7 @@ Reusable workflows for identifying mitochondria and cristae in transmission elec
 
 ## Project status
 
-- Pixel calibration CSV export and headless mitochondrial identification are available. Cristae model validation and downstream R analysis are planned.
+- Pixel calibration CSV export, headless mitochondrial identification, and local mask refinement are available. Cristae model validation and downstream R analysis are planned.
 - Python and Bash: image processing, mitochondria/cristae identification, and measurement export.
 - R: downstream analysis and visualization.
 - This README is the function catalog and individual usage guide. Update it whenever functions are added or changed.
@@ -15,6 +15,7 @@ Reusable workflows for identifying mitochondria and cristae in transmission elec
 | --- | --- | --- | --- |
 | Input preparation | Assign verified spatial calibration and export a CSV | Python / Fiji | Available |
 | Mitochondria identification | Identify mitochondria and export instance masks and measurements | Python / Bash | Available |
+| Manual refinement | Review and correct full-resolution mitochondrial masks | Python / browser | Available |
 | Cristae identification | Identify cristae within mitochondria | Python / Bash | Planned |
 | Measurement and QC | Export measurements and quality-control outputs | Python / Bash | Planned |
 | Downstream analysis | Summarize measurements and create figures | R | Planned |
@@ -57,7 +58,7 @@ done
 
 ## Run mitochondrial identification on HPC
 
-Run inside a cluster compute allocation after creating the Conda environment above. Make the trusted `MitoNet_TEM_refined_balanced.pth` checkpoint available on HPC and set `MITO_WEIGHTS` to its path. The matching [model YAML](MitoNet_TEM_refined_balanced.yaml) is included in the repository. The checkpoint stays in local or shared model storage.
+Run inside a cluster compute allocation after creating the Conda environment above. Use the checkpoint and matching YAML from [Figshare DOI 10.6084/m9.figshare.35247724](https://doi.org/10.6084/m9.figshare.35247724). Signed-in owners can also use the [Figshare account page](https://figshare.com/account/articles/35247724). The repository includes a [portable copy of the YAML](MitoNet_TEM_refined_balanced.yaml). Make `MitoNet_TEM_refined_balanced.pth` available in shared storage on HPC and set `MITO_WEIGHTS` to its path.
 
 ```bash
 conda activate empanada_tem
@@ -84,6 +85,35 @@ bash scripts/run_mito_batch.sh MitoNet_TEM_refined_balanced.yaml "$MITO_WEIGHTS"
 | `all_mitochondria_measurements.csv` | Combined measurements for the input |
 | `errors.csv`, `run_parameters.json` | Image failures and run settings |
 
+## Refine mitochondrial masks locally
+
+Copy the original TEM images and their matching HPC result folders to D:. This Bash example assumes MobaXterm and runs from the repository root, with the image and result folders there too. Pass absolute paths if those folders are elsewhere. In PowerShell, use `$PY = 'D:/Programs/napari/envs/napari-0.10.0/envs/empanada_tem/python.exe'` and invoke it with `& $PY`.
+
+```bash
+PY="/drives/d/Programs/napari/envs/napari-0.10.0/envs/empanada_tem/python.exe"
+"$PY" -c "import sys; print(sys.executable)"
+"$PY" -c "import numpy, tifffile, matplotlib, PIL, scipy; print('All packages OK')"
+
+"$PY" refine_mito_browser_4groups.py init \
+  --group Trem2KO_DN Trem2KO_DN_TEM MitoNet_TEM_refined_Trem2KO_DN_results \
+  --group Trem2KO_DP Trem2KO_DP_TEM MitoNet_TEM_refined_Trem2KO_DP_results \
+  --group WT_DN WT_DN_TEM MitoNet_TEM_refined_WT_DN_results \
+  --group WT_DP WT_DP_TEM MitoNet_TEM_refined_WT_DP_results \
+  --workspace mito_refine_workspace_4groups
+
+"$PY" refine_mito_browser_4groups.py serve --workspace mito_refine_workspace_4groups
+```
+
+1. Repeat `--group NAME IMAGE_DIR RESULTS_DIR` for each group. Check the match counts and missing-mask warnings. The manifest stores absolute paths, so keep the referenced folders in place during review.
+2. Open [the local editor](http://127.0.0.1:8765/) on the same computer. Select an image, edit the mask, and save its review status before switching. Corrections go under `corrected_masks/` in the workspace. Stop the server with Ctrl+C when finished.
+3. Export reviewed masks to a fresh destination. The exporter writes `MitoNet_TEM_manually_refined_<GROUP>_results` folders and an export manifest. Add `--previews` to save QC overlays.
+
+```bash
+"$PY" refine_mito_browser_4groups.py export \
+  --workspace mito_refine_workspace_4groups \
+  --output refined_mito_results --reviewed-only
+```
+
 ## Function catalog
 
 | Function | Source | Inputs | Returns / files written | Usage |
@@ -99,6 +129,24 @@ bash scripts/run_mito_batch.sh MitoNet_TEM_refined_balanced.yaml "$MITO_WEIGHTS"
 | `measure_one` | [Inference module](python/mito_inference.py) | Image ID, masks, cristae classes and divisor, pixel size, minimum cristae overlap | Per-mitochondrion measurement dictionaries | `rows = measure_one("image.tif", mito, None, {}, 1000, None, 3)` |
 | `write_csv` | [Inference module](python/mito_inference.py) | Output Path, row dictionaries, optional headers | Writes CSV and returns None | `write_csv(csv_path, rows)` |
 | `save_overlay_preview` | [Inference module](python/mito_inference.py) | Image, masks, PNG path and optional rendering options | Writes QC PNG and returns None | `save_overlay_preview(image, mito, None, png_path)` |
+| `init_workspace` | [Refinement module](python/mito_refinement.py) | Workspace, group triples, optional rebuild | Writes and returns the manifest path | `init_workspace(workspace, groups)` |
+| `serve` | [Refinement module](python/mito_refinement.py) | Workspace, optional loopback host and port | Runs the editor and saves corrections on request | `serve(workspace, port=8765)` |
+| `export_results` | [Refinement module](python/mito_refinement.py) | Workspace, output directory, review and preview switches | Writes masks and manifest, returns export records | `export_results(workspace, output, reviewed_only=True)` |
+| Refinement `main` | [Refinement module](python/mito_refinement.py) | CLI arguments for init, serve, or export | Returns 0 after the command completes | [CLI examples](#refine-mitochondrial-masks-locally) |
+
+### Refinement helpers
+
+Import these from `python.mito_refinement`. Image coordinates use native pixels.
+
+| Task | Calls |
+| --- | --- |
+| Resolve groups | `resolve_groups(args)` reads CLI options. `validate_groups(groups)` returns validated, named path triples. |
+| Locate images and masks | `safe_stem(image, root)` returns the inference directory name. `corrected_path(ws, item)` gives the correction destination. `mask_source(ws, item)` finds the saved correction or original prediction. |
+| Read TIFFs | `load_image(tiff_path)` returns grayscale pixels. `load_mask(mask_path, image.shape)` returns writable uint32 labels. |
+| Save review data | `now()` returns a UTC timestamp. `write_json(path, entries)` saves metadata. `atomic_tiff(path, mask)` saves labels. |
+| Render overlays | `lo, hi = robust_limits(image)` gets display limits. `preview_crop(image, mask, 0, 0, 1, 500, 500, lo, hi)` returns a viewport. `make_red_preview(image, mask, png_path)` writes a QC PNG. |
+| Rasterize Edits | `bounds = bounding_box(points, 8, image.shape)` clips the region. `raster_stroke(points, bounds, 8)` returns a boolean brush footprint. |
+| Edit a workspace | `editor = Editor(ws)` opens the manifest. `editor.select(key)` loads an image. `editor.summary()` reports state. `editor.push_undo(bounds)` snapshots a region. `editor.act({"key": key, "mode": "undo"})` applies an operation. `editor.save(key, "reviewed")` saves the correction. |
 
 ### `export_pixel_sizes`
 
