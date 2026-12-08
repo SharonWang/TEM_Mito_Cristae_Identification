@@ -4,7 +4,7 @@ Reusable workflows for identifying mitochondria and cristae in transmission elec
 
 ## Project status
 
-- Pixel calibration CSV export is available. Identification and downstream analysis are planned.
+- Pixel calibration CSV export and headless mitochondrial identification are available. Cristae model validation and downstream R analysis are planned.
 - Python and Bash: image processing, mitochondria/cristae identification, and measurement export.
 - R: downstream analysis and visualization.
 - This README is the function catalog and individual usage guide. Update it whenever functions are added or changed.
@@ -14,7 +14,7 @@ Reusable workflows for identifying mitochondria and cristae in transmission elec
 | Stage | Purpose | Language | Status |
 | --- | --- | --- | --- |
 | Input preparation | Assign verified spatial calibration and export a CSV | Python / Fiji | Available |
-| Mitochondria identification | Identify mitochondria and export masks | Python / Bash | Planned |
+| Mitochondria identification | Identify mitochondria and export instance masks and measurements | Python / Bash | Available |
 | Cristae identification | Identify cristae within mitochondria | Python / Bash | Planned |
 | Measurement and QC | Export measurements and quality-control outputs | Python / Bash | Planned |
 | Downstream analysis | Summarize measurements and create figures | R | Planned |
@@ -55,12 +55,50 @@ done
 - Each CSV contains `image,pixel_size_nm` with one row per matched TIFF. The command lists unmatched or ambiguous filenames on stderr and preserves existing CSVs.
 - Review every reported filename in Fiji and add verified values to the CSV before downstream measurements. If all images need review, the CSV contains only its header.
 
+## Run mitochondrial identification on HPC
+
+Run inside a cluster compute allocation after creating the Conda environment above. Make the trusted `MitoNet_TEM_refined_balanced.pth` checkpoint available on HPC and set `MITO_WEIGHTS` to its path. The matching [model YAML](MitoNet_TEM_refined_balanced.yaml) is included in the repository. The checkpoint stays in local or shared model storage.
+
+```bash
+conda activate empanada_tem
+MITO_WEIGHTS=/path/to/MitoNet_TEM_refined_balanced.pth
+
+bash scripts/run_mito_batch.sh MitoNet_TEM_refined_balanced.yaml "$MITO_WEIGHTS" \
+  ../Trem2KO_DN_TEM ../MitoNet_TEM_refined_Trem2KO_DN_results \
+  ../WT_DP_TEM     ../MitoNet_TEM_refined_WT_DP_results \
+  ../Trem2KO_DP_TEM ../MitoNet_TEM_refined_Trem2KO_DP_results \
+  ../WT_DN_TEM     ../MitoNet_TEM_refined_WT_DN_results
+```
+
+- Pass any number of input/output pairs. Inputs can be single grayscale TIFFs or directories searched recursively. Keep each output directory outside the input tree.
+- Defaults are CPU, 1024-pixel tiles, downsampling 2, and four PyTorch threads. Set `DEVICE`, `TILE_SIZE`, `DOWNSAMPLING`, or `THREADS` before the command to override them. Match thread count to your allocation. The supplied Conda file uses CPU builds.
+- The launcher disables Albumentations update checks, creates a Numba cache under `TMPDIR` or `/tmp` unless `NUMBA_CACHE_DIR` is set, and stops on the first failed group.
+- Review `errors.csv` and the overlay PNGs before using the measurements. Use a fresh output directory when changing models or inference settings. Reruns reuse images that already have a mask and measurements CSV.
+- Measurements from the batch command are in pixels. The calibration CSV is separate at this stage. For a single image or a uniformly calibrated batch, the Python command accepts `--pixel-size-nm` to populate physical area. Use `python run_tem_headless_empanada_tem_updated.py --help` for all options.
+
+| Output | Contents |
+| --- | --- |
+| `<image>/mitochondria_instances.tif` | Full resolution instance labels, with background 0 |
+| `<image>/mitochondria_measurements.csv` | One row per detected mitochondrial profile |
+| `<image>/TEM_segmentation_overlay.png` | Visual QC preview |
+| `all_mitochondria_measurements.csv` | Combined measurements for the input |
+| `errors.csv`, `run_parameters.json` | Image failures and run settings |
+
 ## Function catalog
 
 | Function | Source | Inputs | Returns / files written | Usage |
 | --- | --- | --- | --- | --- |
 | `export_pixel_sizes` | [Python source](python/pixel_calibration.py) | TIFF directory, new CSV path, token-to-nm/pixel mapping, optional separator | Writes the CSV and returns the calibrated count and unresolved filenames with reasons | [Python example](#export_pixel_sizes) |
-| `main` | [Python source](python/pixel_calibration.py) | CLI arguments or process arguments | Writes the CSV, reports review items, and exits with status 0 on export or 2 on input errors | [CLI example](#3-export-one-csv-per-group) |
+| Calibration `main` | [Calibration module](python/pixel_calibration.py) | CLI arguments or process arguments | Writes the CSV, reports review items, and exits with status 0 on export or 2 on input errors | [CLI example](#3-export-one-csv-per-group) |
+| Inference `main` | [Inference module](python/mito_inference.py) | CLI arguments or process arguments | Returns the inference status | `main(argv)` |
+| `parser` | [Inference module](python/mito_inference.py) | None | Inference argument parser | `parser().parse_args(argv)` |
+| `run_inference` | [Inference module](python/mito_inference.py) | Parsed inference options | Writes masks, tables and previews. Returns 0 on success or 1 with image errors | [Python example](#run_inference) |
+| `load_config` | [Inference module](python/mito_inference.py) | Model YAML and checkpoint Paths | Model configuration dictionary | `load_config(yaml_path, weights_path)` |
+| `load_grayscale_tiff` | [Inference module](python/mito_inference.py) | TIFF path | Validated 2D NumPy array | `image = load_grayscale_tiff(tiff_path)` |
+| `relabel_mito` | [Inference module](python/mito_inference.py) | Panoptic mask, model config, ID divisor, minimum area in pixels | Consecutively numbered instance mask | `mito = relabel_mito(panoptic, config, 1000, 50)` |
+| `measure_one` | [Inference module](python/mito_inference.py) | Image ID, masks, cristae classes and divisor, pixel size, minimum cristae overlap | Per-mitochondrion measurement dictionaries | `rows = measure_one("image.tif", mito, None, {}, 1000, None, 3)` |
+| `write_csv` | [Inference module](python/mito_inference.py) | Output Path, row dictionaries, optional headers | Writes CSV and returns None | `write_csv(csv_path, rows)` |
+| `save_overlay_preview` | [Inference module](python/mito_inference.py) | Image, masks, PNG path and optional rendering options | Writes QC PNG and returns None | `save_overlay_preview(image, mito, None, png_path)` |
 
 ### `export_pixel_sizes`
 
@@ -74,6 +112,24 @@ count, needs_review = export_pixel_sizes(
     "../WT_DP_TEM", "../WT_DP_pixel_sizes.csv", calibrations
 )
 print(count, needs_review)
+```
+
+### `run_inference`
+
+Run this from the repository root in the activated HPC Conda environment. Set `MITO_WEIGHTS` as above and export it if calling Python from the shell.
+
+```python
+import os
+from python.mito_inference import parser, run_inference
+
+argv = [
+    "--input", "../WT_DP_TEM",
+    "--output", "../MitoNet_TEM_refined_WT_DP_results",
+    "--mito-config", "MitoNet_TEM_refined_balanced.yaml",
+    "--mito-weights", os.environ["MITO_WEIGHTS"],
+    "--device", "cpu", "--tile-size", "1024", "--downsampling", "2", "--threads", "4",
+]
+status = run_inference(parser().parse_args(argv))
 ```
 
 ## Repository organization

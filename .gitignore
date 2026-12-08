@@ -1,0 +1,3 @@
+# Keep the large inference checkpoint in local or shared model storage.
+MitoNet_TEM_refined_balanced.pth
+__pycache__/
