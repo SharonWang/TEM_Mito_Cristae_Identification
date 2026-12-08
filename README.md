@@ -28,7 +28,7 @@ Click a figure to view it at full size.
 | :---: | :---: | :---: |
 | [![Mitochondrial counts, density and area per eosinophil section](docs/figures/eosinophil-mitochondrial-summary.png)](docs/figures/eosinophil-mitochondrial-summary.png) | [![Mitochondrial shape, size and grayscale intensity](docs/figures/mitochondrial-morphology.png)](docs/figures/mitochondrial-morphology.png) | [![Cristae coverage, spacing, alignment and branching](docs/figures/cristae-structure.png)](docs/figures/cristae-structure.png) |
 
-The figures illustrate measurement concepts. The current scripts export **2D profile measurements**. Per-eosinophil summaries require eosinophil boundaries and assignment of mitochondrial profiles to cells. Those steps and downstream R analysis remain separate. See the [measurement conventions](docs/workflow-commands.md#upload-refinements-and-measure-morphology-on-hpc) for details such as how the script calculates Feret diameter.
+The figures illustrate measurement concepts. The current scripts export **2D profile measurements**. Per-eosinophil plotting uses cell-level summaries supplied by the user, which require eosinophil boundaries and assignment of profiles to cells. See the [measurement conventions](docs/workflow-commands.md#upload-refinements-and-measure-morphology-on-hpc) for details such as how the script calculates Feret diameter.
 
 ## Workflow at a glance
 
@@ -39,6 +39,7 @@ The figures illustrate measurement concepts. The current scripts export **2D pro
 | [3. Cristae identification](#3-cristae-identification) | Binary cristae TIFFs within parent mitochondria |
 | [4. Cristae analysis](#4-cristae-analysis) | Extended cristae measurements and summaries |
 | [5. Cristae model training](#5-cristae-model-training) | Optional new U-Net checkpoint for stage 3 |
+| [6. Downstream plotting](#6-downstream-plotting) | R figures and descriptive summaries |
 
 ## 1. Mitochondrial identification
 
@@ -114,6 +115,30 @@ flowchart LR
 2. **Local:** Annotate cristae in the browser and export reviewed patches from both splits. Upload the complete export, including `metadata.csv`, to the cluster. [Annotation and export commands](docs/workflow-commands.md#2-annotate-locally-and-export-reviewed-patches)
 3. **HPC:** Train the two-channel U-Net. Review the history and validation threshold sweep before using `best_cristae_unet.pt` in stage 3. Reserve `--allow-image-split` for pilot runs and use separate biological samples for final evaluation. [Training settings and outputs](docs/workflow-commands.md#3-train-on-hpc)
 
+## 6. Downstream plotting
+
+```mermaid
+flowchart LR
+    tables["Mitochondrial and cristae CSVs"] --> qc["Check IDs, calibration, and QC"]
+    qc --> summaries["Prepare measurements and summaries in R"]
+    summaries --> plots["PCA, UMAP, violins, and correlation figures"]
+    scores["Precomputed PCA or UMAP scores"] --> plots
+```
+
+1. Source [R/downstream_plotting.R](R/downstream_plotting.R) from the repository root. It defines functions and palettes without loading study data. See the [R dependencies and function catalog](docs/function-reference.md#downstream-plotting-in-r).
+2. Read the morphology CSVs, verify image and mitochondrial IDs before joining, and apply study QC. Violin plots use `Group` and `image_key`. Provide `mouse_id` for mouse summaries or a separate long cell table for per-eosinophil plots.
+3. Pass cleaned tables and any precomputed PCA or UMAP coordinates to the plotting functions. Use `save_plot()` to write a figure.
+
+```r
+source("R/downstream_plotting.R")
+files <- c(WT_DN = "path/to/WT_DN/all_mitochondria_morphometrics.csv")
+mito <- read_mito_data("WT_DN", files, magnifications = 13500)
+p <- plot_metric_violin("Mito_Area_um2", mito, show_stats = FALSE)
+save_plot(p, "mitochondrial-area.pdf", outdir = "figures")
+```
+
+Image-level comparisons are exploratory. Use biological replicate IDs and the appropriate paired or unpaired design for mouse-level comparisons. The plotting functions take precomputed PCA or UMAP coordinates.
+
 ## Command and function references
 
 | Workflow | Reusable functions |
@@ -124,5 +149,6 @@ flowchart LR
 | Cristae identification | `run_prediction()`, `predict_one_mito()` |
 | Cristae review and analysis | `collect_review_pngs()`, `run_morphology()`, `measure_instance()` |
 | Cristae model training | `prepare_patches()`, `save_annotation()`, `export()`, `train_model()` |
+| Downstream plotting | `plot_metric_violin()`, `plot_per_eos_violin_9()`, `plot_mito_pca_flowjo()`, `plot_embedding_feature()` |
 
 See the [full HPC and local command examples](docs/workflow-commands.md) and the [function catalog with inputs, outputs, and individual usage examples](docs/function-reference.md). Repository working conventions are in [AGENTS.md](AGENTS.md).

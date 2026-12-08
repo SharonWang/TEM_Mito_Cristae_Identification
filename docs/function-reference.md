@@ -2,6 +2,23 @@
 
 [Back to the project overview](../README.md)
 
+## Downstream plotting in R
+
+Source [R/downstream_plotting.R](../R/downstream_plotting.R) with R 4.1 or later. Plotting and table functions use `ggplot2`, `dplyr`, `tibble`, `readr`, `stringr`, and `scales`. PCA contours and biplots also need `MASS` and `ggrepel` respectively. The optional heatmap uses `ComplexHeatmap` and `circlize`. The R source documents inputs and returns with Roxygen comments.
+
+| Task | Function calls |
+| --- | --- |
+| Themes, palettes and export | `theme_cell()`, `theme_pca()`, `theme_metric_violin()`, `theme_per_eos()`, `tem_group_palette()`, `tem_loading_palette()`, `scale_group_fill()`, `scale_group_color()`, `save_plot(p, "figure.pdf")` |
+| Normalize keys and check joins | `normalize_image(paths)`, `normalize_mouse_id(ids)`, `clean_mouse_id(ids)`, `get_magnification(images)`, `normalize_mag_9(mags)`, `check_unique(data, c("Group", "image_key", "mito_id_key"))` |
+| Read measurement tables | `read_mito_data(group, files)`, `read_mito_9(group, files)`, `tem_mito_id_columns()`, `find_input_file(name, directories)` |
+| Read and check calibration | `read_pixel_map(group, data_dir)`, `read_pixel_map_9(group, directories)`, `check_calibration_pair(a, b)`, `fill_physical(data, target, source, factor)` |
+| Prepare and summarize features | `as_num(x)`, `get_num(data, column)`, `invalid_range(x, lower, upper)`, `calculate_skewness(x)`, `feature_label(feature, labels)`, `prepare_metric_data(feature, mito, cristae)`, `calculate_metric_summaries(prepared)` |
+| Plot PCA and UMAP | `plot_pca_loadings(loadings)`, `plot_mito_pca_flowjo(scores, variance_explained)`, `plot_mito_pca_biplot_group_colored(pca, scores)`, `plot_embedding_feature(scores, feature, embedding = "UMAP")` |
+| Plot distributions | `plot_metric_violin(feature, mito, cristae, metric_stats = stats)`, `plot_per_eos_violin_9(metric, magnification, per_eos, per_mouse)`, `calculate_metric_stats(feature, group1, group2, mito, cristae)` |
+| Compute and plot correlations | `calculate_spearman(data, features)`, `calculate_pair_correlation(data, x, y)`, `make_cross_correlation_matrix(correlations, group)`, `compare_mouse_correlations(x, y, group1, group2, mouse_correlations)`, `save_cor_matrix(mat, "cor.csv")`, `plot_correlation_heatmap(mat, "Spearman heatmap")`, `plot_mito_cristae_relationship(x, y, joint_data, group_correlations)` |
+
+For new groups, pass a named `colors` vector and, if needed, a custom group order. For violin brackets, supply `feature`, `group1`, `group2`, and `p_value` or `FDR` columns matching `stat_type`. Correct p values over your chosen comparison family before plotting. Per-eosinophil plots use mouse summaries when supplied and require explicit opt-in for exploratory cell-level tests.
+
 | Function | Source | Inputs | Returns / files written | Usage |
 | --- | --- | --- | --- | --- |
 | `export_pixel_sizes` | [Python source](../python/pixel_calibration.py) | TIFF directory, new CSV path, token-to-nm/pixel mapping, optional separator | Writes the CSV and returns the calibrated count and unresolved filenames with reasons | [Python example](#export_pixel_sizes) |
