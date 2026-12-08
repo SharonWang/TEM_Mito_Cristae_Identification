@@ -19,6 +19,7 @@ Reusable workflows for identifying mitochondria and cristae in transmission elec
 | Morphometrics | Collect review PNGs and measure calibrated mitochondrial profiles | Python / Bash | Available |
 | Cristae identification | Segment binary cristae profiles inside refined mitochondrial masks | Python | Available for 13,500× TEM |
 | Cristae morphology | Collect review PNGs and measure 2D cristae profiles from saved predictions | Python | Available for 13,500× TEM |
+| Optional cristae training | Prepare native-resolution patches, annotate locally, and train a compatible U-Net | Python / browser | Available for 13,500× TEM |
 | Measurement and QC | Export measurements and quality-control outputs | Python / Bash | Planned |
 | Downstream analysis | Summarize measurements and create figures | R | Planned |
 
@@ -221,6 +222,62 @@ python analyze_binary_cristae_morphology.py "${sources[@]}" \
 
 These metrics describe segmented 2D profiles. Width, spacing, branch counts, and tortuosity depend on the quality of those profiles and should be checked against the overlays.
 
+## Train a binary cristae U-Net on 13,500× TEM
+
+Use this workflow when you need a new checkpoint. The model learns manual binary cristae annotations inside one selected mitochondrion per patch. The prepared patches contain the native-resolution TEM and parent mask as the two input channels.
+
+### 1. Prepare annotation patches on HPC
+
+```bash
+conda activate empanada_tem
+python prepare_cristae_patches.py \
+  --source EATE ../EATE_TEM ../mito_refine_export/MitoNet_TEM_manually_refined_EATE_results \
+  --source LATE ../LATE_TEM ../mito_refine_export/MitoNet_TEM_manually_refined_LATE_results \
+  --workspace ../cristae_binary_workspace_13500 \
+  --per-image 8 --patch-size 512 --downsampling 1 --val-fraction 0.2 --seed 2026
+```
+
+- Repeat `--source GROUP TEM_IMAGES REFINED_MITO_RESULTS` for other study groups. The command matches 13,500× TIFFs to refined masks and samples up to eight distinct mitochondria per image with these settings.
+- For biological sample-level validation, add `--sample-map sample_map.csv` with `group,image,sample_id` columns. Reuse the same ID for all images of the same biological sample, including across groups where applicable. Use relative image paths when basenames repeat. The split keeps each sample entirely in training or validation.
+- Without a sample map, the split keeps patches from the same image together. Different images from one mouse can still cross the split, so use this mode to test the workflow.
+
+### 2. Annotate locally and export reviewed patches
+
+Copy the entire workspace to D: and use your local Windows Python environment. From the repository root in MobaXterm, set `WORKSPACE` to the copied folder.
+
+```bash
+PY="/drives/d/Programs/napari/envs/napari-0.10.0/envs/empanada_tem/python.exe"
+WORKSPACE="../cristae_binary_workspace_13500"
+"$PY" annotate_cristae_browser.py --workspace "$WORKSPACE"
+# Stop the editor with Ctrl+C after saving your annotations.
+"$PY" annotate_cristae_browser.py --workspace "$WORKSPACE" \
+  --export ../cristae_binary_dataset_13500
+```
+
+Open [the local annotation editor](http://127.0.0.1:8765/). Mark cristae within the highlighted parent mitochondrion, then save each accepted patch as **reviewed**. The export includes reviewed patches only. Review examples from both splits before exporting.
+
+### 3. Train on HPC
+
+Upload the entire dataset export, including `metadata.csv`, then run in a compute allocation. The supplied environment uses CPU PyTorch. For GPU training, use a compatible CUDA-enabled environment and a GPU allocation.
+
+```bash
+conda activate empanada_tem
+python train_binary_cristae_unet.py \
+  --data ../cristae_binary_dataset_13500 --out ../Cristae_UNet_binary_v1 \
+  --epochs 50 --patience 12 --batch-size 2 --base-width 16 \
+  --device auto --threads 4 --allow-image-split
+```
+
+Keep `--allow-image-split` for an exploratory image-level run such as the preparation example above. Omit it when the dataset was prepared with a biological sample map. The trainer checks that actual TIFF triplets match the metadata and that sample IDs do not cross splits.
+
+| Output | Use |
+| --- | --- |
+| `best_cristae_unet.pt` | Best validation-loss checkpoint with a validation-selected threshold, accepted by `predict_binary_cristae.py --model` |
+| `history.csv`, `validation_threshold_sweep.csv` | Review learning curves and the threshold choice |
+| `model_info.json` | Record the dataset, sample split and chosen threshold |
+
+Use separate held-out biological samples for a final evaluation. The validation set is already used to select the checkpoint and threshold.
+
 ## Function catalog
 
 | Function | Source | Inputs | Returns / files written | Usage |
@@ -261,6 +318,15 @@ These metrics describe segmented 2D profiles. Width, spacing, branch counts, and
 | [Helpers](python/cristae_common.py) | `safe_stem(path, root)` gives the output stem. `list_pairs(images, refined)` matches image and mask paths. `load_pair(image, mask)` reads aligned arrays. `gray_uint8(image_array)` applies training-compatible preprocessing. |
 | [Helpers](python/cristae_common.py) | `bbox_for_ids(labels, 50)` yields parent boxes. `filtered_components(binary, 3)` returns a filtered mask and count. `skeleton_length_px(binary)` estimates length in pixels. |
 | [Helpers](python/cristae_common.py) | `load_pixel_sizes(csv_path)` loads scale values. `make_preview(gray, mito_mask, cristae_mask)` builds an RGB panel. `write_json(path, metadata)` writes metadata. |
+
+### Cristae training functions
+
+| Module | Individual calls |
+| --- | --- |
+| [Patch preparation](python/cristae_patch_preparation.py) | `center_crop_start(center, side, total)` gives the crop origin. `read_sample_map(path)` loads sample IDs. `prepare_patches(parser().parse_args(argv))` writes the workspace and returns manifest rows. `main(argv)` runs the command. |
+| [Annotation](python/cristae_annotation.py) | `serve(workspace)` opens the editor. `save_annotation(workspace, patch_id, labels, "reviewed")` saves a patch and returns its foreground pixel count. `export(workspace, dataset_dir)` writes the dataset and returns metadata rows. `main(argv)` serves or exports. |
+| [Training](python/cristae_training.py) | `Dataset(dataset_dir, "train", augment=True)[index]` loads one triplet as tensors. `check_metadata(dataset_dir, False)` validates the split. `masked_loss(logits, targets, roi)` returns the training loss. `score(model, loader, device)` returns the validation loss and patch scores. |
+| [Training](python/cristae_training.py) | `train_model(parser().parse_args(argv))` writes training reports and returns the checkpoint path. `main(argv)` runs the command. |
 
 ### Cristae morphology functions
 
