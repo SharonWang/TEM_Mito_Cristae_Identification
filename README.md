@@ -4,7 +4,7 @@ Reusable workflows for identifying mitochondria and cristae in transmission elec
 
 ## Project status
 
-- Pixel calibration CSV export, headless mitochondrial identification, and local mask refinement are available. Cristae model validation and downstream R analysis are planned.
+- Pixel calibration, headless mitochondrial identification, local mask refinement, and morphometrics are available. Cristae model validation and downstream R analysis are planned.
 - Python and Bash: image processing, mitochondria/cristae identification, and measurement export.
 - R: downstream analysis and visualization.
 - This README is the function catalog and individual usage guide. Update it whenever functions are added or changed.
@@ -16,6 +16,7 @@ Reusable workflows for identifying mitochondria and cristae in transmission elec
 | Input preparation | Assign verified spatial calibration and export a CSV | Python / Fiji | Available |
 | Mitochondria identification | Identify mitochondria and export instance masks and measurements | Python / Bash | Available |
 | Manual refinement | Review and correct full-resolution mitochondrial masks | Python / browser | Available |
+| Morphometrics | Collect review PNGs and measure calibrated mitochondrial profiles | Python / Bash | Available |
 | Cristae identification | Identify cristae within mitochondria | Python / Bash | Planned |
 | Measurement and QC | Export measurements and quality-control outputs | Python / Bash | Planned |
 | Downstream analysis | Summarize measurements and create figures | R | Planned |
@@ -114,6 +115,47 @@ PY="/drives/d/Programs/napari/envs/napari-0.10.0/envs/empanada_tem/python.exe"
   --output refined_mito_results --reviewed-only
 ```
 
+## Upload refinements and measure morphology on HPC
+
+For the four-group study, use the same absolute workspace path for serving and exporting. This exports all images with matched masks, including pending or uncertain entries. Check each group's review status in `mito_refinement_export_manifest.csv` before analysis. A reviewed-only export can leave masks missing when measuring a full original TIFF directory.
+
+```bash
+WORKSPACE='D:\Xiaonan\work\projects\Svet\TEM\Jialing_data\mito_refine_workspace_4groups'
+"$PY" refine_mito_browser_4groups.py serve --workspace "$WORKSPACE"
+# Stop the browser editor with Ctrl+C after saving your edits.
+"$PY" refine_mito_browser_4groups.py export \
+  --workspace "$WORKSPACE" --output mito_refine_export --previews
+```
+
+Upload the entire `mito_refine_export` folder to HPC, preserving its group/image subdirectories. In the examples below, place it next to the original `*_TEM` folders and their `*_pixel_sizes.csv` files.
+
+```bash
+conda activate empanada_tem
+groups=(Trem2KO_DN Trem2KO_DP WT_DN WT_DP)
+
+bash scripts/run_refined_mito_batch.sh collect - ../mito_refine_export "${groups[@]}"
+bash scripts/run_refined_mito_batch.sh measure .. ../mito_refine_export "${groups[@]}"
+```
+
+- `collect` copies each group's overlay PNGs into its own `png/` folder and prefixes names with their image folder. Reruns refresh matching copies. Use a fresh export folder for a new review snapshot.
+- `measure` reads the original grayscale TIFF, its refined instance mask, and the verified `image,pixel_size_nm` mapping. Use image paths relative to the input folder if TIFF basenames repeat. Measurement mode leaves the masks unchanged and runs without loading PyTorch or Empanada.
+- To run a single group with custom paths, use the original command below.
+
+```bash
+python run_tem_headless_empanada_tem_morphometrics.py \
+  --input ../WT_DP_TEM \
+  --output ../mito_refine_export/MitoNet_TEM_manually_refined_WT_DP_results \
+  --measure-only --pixel-size-map ../WT_DP_pixel_sizes.csv
+```
+
+| Output | Contents |
+| --- | --- |
+| `<image>/mitochondria_morphometrics.csv` | One row per mitochondrial profile, including shape, raw TEM intensity, and calibrated lengths (µm) and area (µm²) |
+| `all_mitochondria_morphometrics.csv` | Combined profile measurements for one group |
+| `morphometrics_errors.csv` | Missing masks, unresolved calibrations, or other image failures. The command returns a nonzero status when images fail. |
+
+The geometry uses 2D masks. Feret diameter uses the distance between boundary pixel centers. The metrics follow definitions from E-MitoMetriX where possible, and equivalence to Fiji has not been validated.
+
 ## Function catalog
 
 | Function | Source | Inputs | Returns / files written | Usage |
@@ -133,6 +175,15 @@ PY="/drives/d/Programs/napari/envs/napari-0.10.0/envs/empanada_tem/python.exe"
 | `serve` | [Refinement module](python/mito_refinement.py) | Workspace, optional loopback host and port | Runs the editor and saves corrections on request | `serve(workspace, port=8765)` |
 | `export_results` | [Refinement module](python/mito_refinement.py) | Workspace, output directory, review and preview switches | Writes masks and manifest, returns export records | `export_results(workspace, output, reviewed_only=True)` |
 | Refinement `main` | [Refinement module](python/mito_refinement.py) | CLI arguments for init, serve, or export | Returns 0 after the command completes | [CLI examples](#refine-mitochondrial-masks-locally) |
+| `collect_review_pngs` | [PNG collector](python/mito_review_pngs.py) | One refined group results directory | Copies PNGs and returns destination paths | `collect_review_pngs(results_dir)` |
+| PNG collector `main` | [PNG collector](python/mito_review_pngs.py) | One or more group directories | Prints counts and returns 0 on success | `python -m python.mito_review_pngs RESULTS_DIR` |
+| `measure_saved_masks` | [Morphometrics module](python/mito_morphometrics.py) | Original TIFFs, existing results, and calibration | Writes per-image, combined and error CSVs; returns status | `measure_saved_masks(images, results, pixel_size_map=calibration)` |
+| `read_pixel_size_map` | [Morphometrics module](python/mito_morphometrics.py) | CSV path | Validated image-to-nm/pixel mapping | `sizes = read_pixel_size_map(calibration)` |
+| `image_pixel_size` | [Morphometrics module](python/mito_morphometrics.py) | Image path relative to the input, calibration mapping, optional fallback settings | Scale in nm/pixel | `image_pixel_size("field.tif", sizes)` |
+| `feret_endpoints_xy` | [Morphometrics module](python/mito_morphometrics.py) | Boolean mask crop and its row and column offsets | Diameter in pixels and native XY endpoints | `feret_endpoints_xy(crop, y0, x0)` |
+| `morphometrics_for_instance` | [Morphometrics module](python/mito_morphometrics.py) | TEM image, boolean mask crop, crop slices, optional scale | One dictionary of shape and intensity statistics | `morphometrics_for_instance(image, crop, slices, 2.0)` |
+| Morphometrics `measure_one` | [Morphometrics module](python/mito_morphometrics.py) | Image name and pixels, instance mask, optional cristae data and scale | One measurement row per mitochondrial profile | `measure_one("field.tif", image, labels, None, {}, 1000, 2.0, 3)` |
+| Morphometrics `parser`, `run_morphometrics`, `main` | [Morphometrics module](python/mito_morphometrics.py) | CLI options or parsed arguments | Builds the parser or runs the selected mode and returns status | `run_morphometrics(parser().parse_args(argv))` or `main(argv)` |
 
 ### Refinement helpers
 
