@@ -4,7 +4,7 @@ Reusable workflows for identifying mitochondria and cristae in transmission elec
 
 ## Project status
 
-- Pixel calibration, headless mitochondrial identification, local mask refinement, and morphometrics are available. Cristae model validation and downstream R analysis are planned.
+- Pixel calibration, mitochondrial segmentation and refinement, morphometrics, and binary cristae identification are available. Study-specific model validation and downstream R analysis remain separate steps.
 - Python and Bash: image processing, mitochondria/cristae identification, and measurement export.
 - R: downstream analysis and visualization.
 - This README is the function catalog and individual usage guide. Update it whenever functions are added or changed.
@@ -17,7 +17,7 @@ Reusable workflows for identifying mitochondria and cristae in transmission elec
 | Mitochondria identification | Identify mitochondria and export instance masks and measurements | Python / Bash | Available |
 | Manual refinement | Review and correct full-resolution mitochondrial masks | Python / browser | Available |
 | Morphometrics | Collect review PNGs and measure calibrated mitochondrial profiles | Python / Bash | Available |
-| Cristae identification | Identify cristae within mitochondria | Python / Bash | Planned |
+| Cristae identification | Segment binary cristae profiles inside refined mitochondrial masks | Python | Available for 13,500× TEM |
 | Measurement and QC | Export measurements and quality-control outputs | Python / Bash | Planned |
 | Downstream analysis | Summarize measurements and create figures | R | Planned |
 
@@ -156,6 +156,41 @@ python run_tem_headless_empanada_tem_morphometrics.py \
 
 The geometry uses 2D masks. Feret diameter uses the distance between boundary pixel centers. The metrics follow definitions from E-MitoMetriX where possible, and equivalence to Fiji has not been validated.
 
+## Identify cristae inside refined mitochondria on HPC
+
+Run in a compute allocation with the `empanada_tem` environment active. Set `ROOT` to the study directory and `MODEL` to the trusted `best_cristae_unet.pt` checkpoint on HPC. The repository includes the matching architecture and preprocessing from the binary cristae tool bundle. The checkpoint is supplied separately.
+
+```bash
+conda activate empanada_tem
+ROOT=/path/to/study
+MODEL=/path/to/Cristae_UNet_binary_v1/best_cristae_unet.pt
+groups=(Trem2KO_DN Trem2KO_DP WT_DN WT_DP)
+sources=()
+
+for group in "${groups[@]}"; do
+  sources+=(--source "$group" "$ROOT/${group}_TEM"
+    "$ROOT/mito_refine_export/MitoNet_TEM_manually_refined_${group}_results")
+done
+
+python predict_binary_cristae.py "${sources[@]}" \
+  --model "$MODEL" --output "$ROOT/Cristae_UNet_binary_ASC_13500_results" \
+  --device auto --threads 4 --tile-size 512 --stride 384 \
+  --min-cristae-px 3 --review-per-image 12
+```
+
+- Pass any number of `--source GROUP TEM_IMAGES REFINED_MITO_RESULTS` triples. The predictor selects TIFFs with a 13,500× filename token and checks for each refined mask before inference.
+- Inference uses native image pixels inside each parent mitochondrion. The default minimum parent area is 50 pixels and the minimum cristae component is 3 pixels. The supplied checkpoint uses a saved threshold of 0.60.
+- `auto` uses CUDA if available, otherwise CPU. The supplied Conda environment pins CPU builds.
+- For physical units, pass `--pixel-size-map` with `group,image,pixel_size_nm` columns. Use relative TIFF paths for duplicate basenames. Use `--pixel-size-nm` only for a verified uniform scale.
+- Review the overview and closeup PNGs. Use a fresh output directory when changing models, refined masks, or inference settings.
+
+| Output | Contents |
+| --- | --- |
+| `Cristae_binary_<GROUP>_13500_results/<image>/cristae_binary.tif` | Native-resolution binary cristae mask with values 0 and 1 |
+| `per_mito_cristae.csv`, `all_per_mito_cristae.csv` | Per-image and combined per-mito records with area, occupancy, skeleton length and connected-component count |
+| `TEM_binary_cristae_overlay.png`, `review_mito_closeups/` | Overview and up to 12 per-mito QC panels per image by default |
+| `prediction_metadata.json`, `run_parameters.json`, `errors.csv` | Image provenance, run settings and image failures |
+
 ## Function catalog
 
 | Function | Source | Inputs | Returns / files written | Usage |
@@ -184,6 +219,18 @@ The geometry uses 2D masks. Feret diameter uses the distance between boundary pi
 | `morphometrics_for_instance` | [Morphometrics module](python/mito_morphometrics.py) | TEM image, boolean mask crop, crop slices, optional scale | One dictionary of shape and intensity statistics | `morphometrics_for_instance(image, crop, slices, 2.0)` |
 | Morphometrics `measure_one` | [Morphometrics module](python/mito_morphometrics.py) | Image name and pixels, instance mask, optional cristae data and scale | One measurement row per mitochondrial profile | `measure_one("field.tif", image, labels, None, {}, 1000, 2.0, 3)` |
 | Morphometrics `parser`, `run_morphometrics`, `main` | [Morphometrics module](python/mito_morphometrics.py) | CLI options or parsed arguments | Builds the parser or runs the selected mode and returns status | `run_morphometrics(parser().parse_args(argv))` or `main(argv)` |
+
+### Cristae prediction functions
+
+| Module | Functions and individual example calls |
+| --- | --- |
+| [Prediction](python/cristae_prediction.py) | `parser().parse_args(argv)` parses options. `run_prediction(args)` writes results and returns a status. `main(argv)` runs the validated command. |
+| [Prediction](python/cristae_prediction.py) | `starts_for_bbox(y0, y1, height, 512, 384)` chooses tile origins. `predict_one_mito(model, device, gray, labels, mito_id, box, 512, 384)` returns cropped probabilities and the ROI. |
+| [Prediction](python/cristae_prediction.py) | `full_preview(gray, labels, binary, png_path)` writes the overview. `closeups(gray, labels, binary, boxes, rows, review_dir)` writes QC panels. `write_csv(csv_path, rows)` writes measurements. |
+| [U-Net](python/cristae_unet.py) | `model = model_class()(16)` constructs the architecture. `model(tensor)` returns logits for a two-channel TEM and parent mask input. |
+| [Helpers](python/cristae_common.py) | `safe_stem(path, root)` gives the output stem. `list_pairs(images, refined)` matches image and mask paths. `load_pair(image, mask)` reads aligned arrays. `gray_uint8(image_array)` applies training-compatible preprocessing. |
+| [Helpers](python/cristae_common.py) | `bbox_for_ids(labels, 50)` yields parent boxes. `filtered_components(binary, 3)` returns a filtered mask and count. `skeleton_length_px(binary)` estimates length in pixels. |
+| [Helpers](python/cristae_common.py) | `load_pixel_sizes(csv_path)` loads scale values. `make_preview(gray, mito_mask, cristae_mask)` builds an RGB panel. `write_json(path, metadata)` writes metadata. |
 
 ### Refinement helpers
 

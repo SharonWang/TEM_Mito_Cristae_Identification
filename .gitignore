@@ -1,3 +1,5 @@
-# Keep the large inference checkpoint in local or shared model storage.
+# Keep model checkpoints in local or shared model storage.
 MitoNet_TEM_refined_balanced.pth
+best_cristae_unet.pt
 __pycache__/
+best_cristae_unet.pt
