@@ -18,6 +18,7 @@ Reusable workflows for identifying mitochondria and cristae in transmission elec
 | Manual refinement | Review and correct full-resolution mitochondrial masks | Python / browser | Available |
 | Morphometrics | Collect review PNGs and measure calibrated mitochondrial profiles | Python / Bash | Available |
 | Cristae identification | Segment binary cristae profiles inside refined mitochondrial masks | Python | Available for 13,500× TEM |
+| Cristae morphology | Collect review PNGs and measure 2D cristae profiles from saved predictions | Python | Available for 13,500× TEM |
 | Measurement and QC | Export measurements and quality-control outputs | Python / Bash | Planned |
 | Downstream analysis | Summarize measurements and create figures | R | Planned |
 
@@ -158,7 +159,7 @@ The geometry uses 2D masks. Feret diameter uses the distance between boundary pi
 
 ## Identify cristae inside refined mitochondria on HPC
 
-Run in a compute allocation with the `empanada_tem` environment active. Set `ROOT` to the study directory and `MODEL` to the trusted `best_cristae_unet.pt` checkpoint on HPC. The repository includes the matching architecture and preprocessing from the binary cristae tool bundle. The checkpoint is supplied separately.
+Run in a compute allocation with the `empanada_tem` environment active. Set `ROOT` to the study directory and `MODEL` to the trusted `best_cristae_unet.pt` checkpoint from [Figshare DOI 10.6084/m9.figshare.35247724](https://doi.org/10.6084/m9.figshare.35247724). The repository includes the matching architecture and preprocessing from the binary cristae tool bundle. Keep the checkpoint in local or shared model storage.
 
 ```bash
 conda activate empanada_tem
@@ -191,6 +192,35 @@ python predict_binary_cristae.py "${sources[@]}" \
 | `TEM_binary_cristae_overlay.png`, `review_mito_closeups/` | Overview and up to 12 per-mito QC panels per image by default |
 | `prediction_metadata.json`, `run_parameters.json`, `errors.csv` | Image provenance, run settings and image failures |
 
+## Review cristae PNGs and measure morphology on HPC
+
+From the repository root, reuse `ROOT` and the `sources` array from the identification step.
+
+```bash
+PREDICTIONS="$ROOT/Cristae_UNet_binary_ASC_13500_results"
+
+python -m python.mito_review_pngs "$PREDICTIONS" \
+  --review-dir All_Cristae_PNG_Review --separator '__'
+
+python analyze_binary_cristae_morphology.py "${sources[@]}" \
+  --predictions "$PREDICTIONS" \
+  --output "$ROOT/Cristae_UNet_binary_ASC_13500_morphology"
+```
+
+- The collector copies both overview and closeup PNGs from all groups. It joins relative path components with `__`, preserving group and image names in each filename. It skips the flat review folder on reruns and stops before copying if two source names would collide.
+- Review the PNGs before using the morphology tables. Analysis reads existing masks for 13,500× TIFFs and writes to a separate directory. Use `--overwrite` to recompute an existing analysis.
+- Physical units use the scale recorded in the prediction CSV when present. Supply `--pixel-size-map` with `group,image,pixel_size_nm` to set scales explicitly, or `--pixel-size-nm` for a verified uniform scale. Without calibration, physical-unit columns are blank.
+- For per-mouse summaries, pass `--sample-map` with `group,image,mouse_id`. Use image paths relative to each group’s TEM directory when basenames repeat.
+
+| Output | Contents |
+| --- | --- |
+| `per_mito_cristae_extended.csv`, `all_per_mito_cristae_extended.csv` | Per-image and combined per-mito records with profile area, occupancy, skeleton lengths, width, spacing, alignment, tortuosity and QC flags |
+| `per_image_cristae_summary.csv` | Per-image counts, area-weighted occupancy and densities |
+| `per_mouse_cristae_summary.csv` | Optional per-mouse counts and summaries |
+| `morphology_errors.csv` | Failed image measurements |
+
+These metrics describe segmented 2D profiles. Width, spacing, branch counts, and tortuosity depend on the quality of those profiles and should be checked against the overlays.
+
 ## Function catalog
 
 | Function | Source | Inputs | Returns / files written | Usage |
@@ -210,7 +240,7 @@ python predict_binary_cristae.py "${sources[@]}" \
 | `serve` | [Refinement module](python/mito_refinement.py) | Workspace, optional loopback host and port | Runs the editor and saves corrections on request | `serve(workspace, port=8765)` |
 | `export_results` | [Refinement module](python/mito_refinement.py) | Workspace, output directory, review and preview switches | Writes masks and manifest, returns export records | `export_results(workspace, output, reviewed_only=True)` |
 | Refinement `main` | [Refinement module](python/mito_refinement.py) | CLI arguments for init, serve, or export | Returns 0 after the command completes | [CLI examples](#refine-mitochondrial-masks-locally) |
-| `collect_review_pngs` | [PNG collector](python/mito_review_pngs.py) | One refined group results directory | Copies PNGs and returns destination paths | `collect_review_pngs(results_dir)` |
+| `collect_review_pngs` | [PNG collector](python/mito_review_pngs.py) | Results tree, optional review directory name and separator | Copies PNGs and returns destination paths | `collect_review_pngs(results_dir, review_dir="All_Cristae_PNG_Review", separator="__")` |
 | PNG collector `main` | [PNG collector](python/mito_review_pngs.py) | One or more group directories | Prints counts and returns 0 on success | `python -m python.mito_review_pngs RESULTS_DIR` |
 | `measure_saved_masks` | [Morphometrics module](python/mito_morphometrics.py) | Original TIFFs, existing results, and calibration | Writes per-image, combined and error CSVs; returns status | `measure_saved_masks(images, results, pixel_size_map=calibration)` |
 | `read_pixel_size_map` | [Morphometrics module](python/mito_morphometrics.py) | CSV path | Validated image-to-nm/pixel mapping | `sizes = read_pixel_size_map(calibration)` |
@@ -231,6 +261,20 @@ python predict_binary_cristae.py "${sources[@]}" \
 | [Helpers](python/cristae_common.py) | `safe_stem(path, root)` gives the output stem. `list_pairs(images, refined)` matches image and mask paths. `load_pair(image, mask)` reads aligned arrays. `gray_uint8(image_array)` applies training-compatible preprocessing. |
 | [Helpers](python/cristae_common.py) | `bbox_for_ids(labels, 50)` yields parent boxes. `filtered_components(binary, 3)` returns a filtered mask and count. `skeleton_length_px(binary)` estimates length in pixels. |
 | [Helpers](python/cristae_common.py) | `load_pixel_sizes(csv_path)` loads scale values. `make_preview(gray, mito_mask, cristae_mask)` builds an RGB panel. `write_json(path, metadata)` writes metadata. |
+
+### Cristae morphology functions
+
+Import these from [`python.cristae_morphology`](python/cristae_morphology.py).
+
+| Task | Individual calls |
+| --- | --- |
+| Run analysis | `parser().parse_args(argv)` parses arguments. `run_morphology(args)` writes tables and returns status. `main(argv)` validates and runs the command. |
+| Measure one mitochondrial crop | `measure_instance(parent, predicted)` returns 2D metrics and sample counts. `add_physical_units(row, nm)` adds calibrated values. |
+| Summarize measurements | `summarize_image(rows, group, image, mouse, nm)` returns one image row. `summarize_mouse(images, group, mouse_id)` returns one mouse row. |
+| Read metadata | `load_sample_map(path)` returns mouse IDs. `calibration_from_existing(csv_path)` reads a single scale from a prediction table. |
+| Measure skeletons | `native_skeleton_length(sk)` returns weighted pixel length. `coords, adjacency, length = make_graph(sk)` builds the graph. `graph_components(adjacency)` returns connected nodes. `_degree_image(coords, degrees, sk.shape)` maps degrees back to the image. |
+| Estimate alignment and spacing | `orientations_from_skeleton(sk, degrees_image)` returns axial alignment and sample counts. `spacing_between_components(labels, count)` returns boundary distances and sample count. |
+| Summarize finite values and write results | `mean_or_nan(values)`, `median_or_nan(values)`, and `sdev_or_nan(values)` summarize finite values. `write_csv(path, rows, fields)` saves the selected columns. |
 
 ### Refinement helpers
 
